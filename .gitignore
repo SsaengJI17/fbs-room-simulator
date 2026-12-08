@@ -221,3 +221,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# FBS private data and generated artifacts
+fbs_room_work/
+input/
+output/
+cache/
+checkpoints/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.m4v
+*.webm
+*.blend
+*.blend1
+*.ply
+*.npz
+*.pt
+*.safetensors
+*.glb
+*.obj
+*.mtl
+*.log
+*credentials*.json
+*measurements*.json
+.env
+.env.*
