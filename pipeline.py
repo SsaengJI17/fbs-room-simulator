@@ -20,7 +20,20 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 
 def cmd(args, **kwargs):
     print("+", " ".join(map(str, args)), flush=True)
-    subprocess.run(list(map(str, args)), check=True, **kwargs)
+    logpath = os.getenv("FBS_LOG_FILE")
+    if not logpath:
+        subprocess.run(list(map(str, args)), check=True, **kwargs)
+        return
+    with open(logpath,"a",encoding="utf-8") as log:
+        log.write("+ " + " ".join(map(str,args)) + "\n")
+        with subprocess.Popen(list(map(str,args)), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, **kwargs) as proc:
+            for line in proc.stdout:
+                print(line,end="",flush=True)
+                log.write(line)
+                log.flush()
+            if proc.wait():
+                raise subprocess.CalledProcessError(proc.returncode,args)
 
 def environment(root, kind):
     """Separate pinned environments: no modification of the molab kernel."""
@@ -153,6 +166,8 @@ def extract_frames(files, directory, limit):
     if len(names) < 3:
         raise ValueError("At least 3 usable images are required.")
     print("Extracted",len(names),"frames",flush=True)
+    if len(names) < sum(counts):
+        print("WARNING: some requested frames could not be decoded",flush=True)
     return names
 
 def ply_write(path, points, colors):
@@ -216,6 +231,11 @@ def reconstruct(args):
         raise RuntimeError("Enable NVIDIA GPU in molab before reconstruction.")
     gpu = torch.cuda.get_device_properties(0)
     print("GPU",gpu.name,"VRAM GiB",gpu.total_memory/2**30,flush=True)
+    try:
+        from importlib.metadata import version
+        print("VGGT package",version("vggt-omega"),flush=True)
+    except Exception:
+        pass
     print("PyTorch",torch.__version__,"CUDA",torch.version.cuda,flush=True)
     torch.zeros(1,device="cuda").add_(1)
     checkpoint = args.checkpoint or hf_hub_download(repo_id=HF_REPO,filename=HF_FILE)
@@ -285,7 +305,8 @@ def reconstruct(args):
               "raw_points":len(raw_p),"blender_points":len(lite_p),"gpu":gpu.name,
               "peak_allocated_gib":peak,"torch":torch.__version__,
               "units":"uncalibrated model units; orientation approximate",
-              "scale_applied":False}
+              "scale_applied":False,
+              "upstream_commit":subprocess.check_output(["git","-C",str(Path(args.upstream)),"rev-parse","HEAD"],text=True).strip() if args.upstream else "unknown"}
     (out/"reconstruction.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(report,flush=True)
 
@@ -307,9 +328,10 @@ def run(args):
     work = root / "runs" / out.name
     work.mkdir(parents=True,exist_ok=True)
     logpath = out/"run_log.txt"
+    os.environ["FBS_LOG_FILE"] = str(logpath)
     try:
         # All child stdout and stderr are kept in a private local run log.
-        with logpath.open("w",encoding="utf-8",buffering=1) as log:
+        with logpath.open("a",encoding="utf-8",buffering=1) as log:
             def child(a):
                 print("+", " ".join(map(str,a)),flush=True)
                 log.write("+ "+" ".join(map(str,a))+"\n")
@@ -332,7 +354,7 @@ def run(args):
             child([py,script,"infer","--frames",frames,"--out",out,
                    "--resolution",args.resolution,"--confidence",args.confidence,
                    "--raw-points",args.raw_points,"--points",args.points,
-                   "--checkpoint",args.checkpoint]+(["--edge-filter"] if args.edge_filter else []))
+                   "--checkpoint",args.checkpoint,"--upstream",root/"vggt-omega"]+(["--edge-filter"] if args.edge_filter else []))
             if args.blend:
                 try:
                     bpy = environment(root,"blender")
@@ -349,11 +371,13 @@ def run(args):
         (out/"status.json").write_text(json.dumps({"status":"failed","revision":args.revision}))
         raise
     finally:
+        os.environ.pop("FBS_LOG_FILE",None)
         try:
             publish(out,args.remote_output)
         except Exception:
             with logpath.open("a",encoding="utf-8") as log:
                 log.write("DRIVE EXPORT FAILED\n"+traceback.format_exc())
+            (out/"drive_export_failed.txt").write_text("Google Drive export did not complete. See run_log.txt.",encoding="utf-8")
             print("Drive export failed; download from local output folder before session ends.",flush=True)
 
 def main():
@@ -369,6 +393,7 @@ def main():
     i.add_argument("--raw-points",type=int,default=3000000)
     i.add_argument("--points",type=int,default=750000)
     i.add_argument("--checkpoint",default="")
+    i.add_argument("--upstream",default="")
     i.add_argument("--edge-filter",action="store_true")
     r = sp.add_parser("run")
     r.add_argument("--local",default=""); r.add_argument("--remote-input",default="")
