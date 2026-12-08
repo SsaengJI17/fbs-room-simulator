@@ -1,0 +1,19 @@
+name: CPU smoke tests
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==1.26.4 opencv-python-headless==4.11.0.86 Pillow marimo
+      - run: python -m compileall -q pipeline.py export_blender.py notebook.py test_pipeline.py
+      - run: python -m unittest -v test_pipeline
+      - run: marimo check notebook.py
