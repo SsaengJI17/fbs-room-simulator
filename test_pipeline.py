@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from pipeline import extract_frames, frame_alloc, ply_write, spatial_sample, unproject
+from pipeline import prediction_points, extract_frames, frame_alloc, ply_write, spatial_sample, unproject
 
 class PipelineTests(unittest.TestCase):
     def test_frame_allocation(self):
@@ -37,6 +37,15 @@ class PipelineTests(unittest.TestCase):
             header,body=path.read_bytes().split(b"end_header\n")
             self.assertIn(f"element vertex {len(q)}".encode(),header)
             self.assertEqual(len(body),15*len(q))
+
+    def test_mapanything_prediction(self):
+        xyz=np.array([[[1,2,3],[4,5,6]],[[7,8,9],[0,0,0]]],dtype=np.float32)
+        rgb=np.array([[[1,0,0],[0,1,0]],[[0,0,1],[1,1,1]]],dtype=np.float32)
+        mask=np.array([[[1],[0]],[[1],[1]]])
+        depth=np.array([[[3],[6]],[[9],[0]]])
+        p,c=prediction_points(xyz,rgb,mask,depth)
+        np.testing.assert_array_equal(p,[[1,2,3],[7,8,9]])
+        np.testing.assert_array_equal(c,[[255,0,0],[0,0,255]])
 
     def test_image_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
