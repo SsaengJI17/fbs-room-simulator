@@ -12,9 +12,8 @@ import time
 import traceback
 import uuid
 
-UPSTREAM = "https://github.com/facebookresearch/vggt-omega.git"
-HF_REPO = "facebook/VGGT-Omega"
-HF_FILE = "vggt_omega_1b_512.pt"
+UPSTREAM = "https://github.com/facebookresearch/map-anything.git"
+HF_REPO = "facebook/map-anything-apache"
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 
@@ -40,7 +39,7 @@ def environment(root, kind):
     uv = shutil.which("uv")
     if not uv:
         raise RuntimeError("uv is required. Install uv in molab's package manager.")
-    env = root / (kind + "-py311")
+    env = root / ("mapanything-py311" if kind == "recon" else kind + "-py311")
     py = env / "bin/python"
     if not py.exists():
         cmd([uv, "venv", "--python", "3.11", env])
@@ -50,13 +49,11 @@ def environment(root, kind):
         if kind == "recon":
             cmd(install + ["torch==2.8.0", "torchvision==0.23.0",
                            "--index-url", "https://download.pytorch.org/whl/cu128"])
-            cmd(install + ["numpy==1.26.4", "opencv-python==4.11.0.86",
-                           "Pillow", "einops", "safetensors", "huggingface_hub",
-                           "scipy"])
-            source = root / "vggt-omega"
+            source = root / "map-anything"
             if not source.exists():
                 cmd(["git", "clone", "--depth", "1", UPSTREAM, source])
-            cmd(install + ["--no-deps", str(source)])
+            cmd(install + [str(source), "Pillow", "numpy<2", "scipy"])
+            cmd([py, "-c", "import torch; from mapanything.models import MapAnything; print(torch.__version__)"])
         else:
             cmd(install + ["bpy==4.5.17"])
         marker.touch()
@@ -218,74 +215,73 @@ def spatial_sample(points, colors, cap):
     ids = rng.choice(ids,cap,replace=False)
     return points[ids],colors[ids]
 
+def prediction_points(xyz, rgb, mask, depth):
+    """Convert one MapAnything view to aligned valid RGB points."""
+    import numpy as np
+    xyz = np.asarray(xyz)
+    rgb = np.asarray(rgb)
+    mask = np.asarray(mask).reshape(xyz.shape[:2]).astype(bool)
+    depth = np.asarray(depth).reshape(xyz.shape[:2])
+    if rgb.shape != xyz.shape:
+        raise ValueError("RGB/geometry shape mismatch")
+    good = mask & np.isfinite(xyz).all(axis=-1) & np.isfinite(rgb).all(axis=-1) & np.isfinite(depth) & (depth > 0)
+    # Official denormalized RGB is in [0,1]; also accept uint8 output.
+    if rgb.dtype == np.uint8:
+        colors = rgb
+    else:
+        colors = np.clip(np.nan_to_num(rgb)*255,0,255).astype(np.uint8)
+    return xyz[good].astype(np.float32), colors[good]
+
 def reconstruct(args):
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF","expandable_segments:True")
+    os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"]="1"
     import numpy as np
     import torch
-    from huggingface_hub import hf_hub_download
-    from vggt_omega.models import VGGTOmega
-    from vggt_omega.utils.load_fn import load_and_preprocess_images
-    from vggt_omega.utils.pose_enc import encoding_to_camera
+    from mapanything.models import MapAnything
+    from mapanything.utils.image import load_images
     out = Path(args.out)
     files = sorted(Path(args.frames).glob("*.jpg"))
     if not torch.cuda.is_available():
         raise RuntimeError("Enable NVIDIA GPU in molab before reconstruction.")
     gpu = torch.cuda.get_device_properties(0)
     print("GPU",gpu.name,"VRAM GiB",gpu.total_memory/2**30,flush=True)
-    try:
-        from importlib.metadata import version
-        print("VGGT package",version("vggt-omega"),flush=True)
-    except Exception:
-        pass
     print("PyTorch",torch.__version__,"CUDA",torch.version.cuda,flush=True)
     torch.zeros(1,device="cuda").add_(1)
-    checkpoint = args.checkpoint or hf_hub_download(repo_id=HF_REPO,filename=HF_FILE)
-    model = VGGTOmega().eval()
-    model.load_state_dict(torch.load(checkpoint,map_location="cpu",weights_only=True))
-    model = model.to("cuda")
-    images = load_and_preprocess_images([str(f) for f in files], image_resolution=args.resolution,
-                                        mode="balanced").to("cuda")
-    print("Input shape",tuple(images.shape),flush=True)
+    model_id = args.checkpoint or HF_REPO
+    print("Loading public model:",model_id,flush=True)
+    model = MapAnything.from_pretrained(model_id).to("cuda").eval()
+    views = load_images([str(f) for f in files])
+    print("Loaded",len(views),"views",flush=True)
     torch.cuda.reset_peak_memory_stats()
     start = time.monotonic()
     with torch.inference_mode():
-        pred = model(images)
-        E,K = encoding_to_camera(pred["pose_enc"],pred["images"].shape[-2:])
+        predictions = model.infer(
+            views, memory_efficient_inference=True, minibatch_size=1,
+            use_amp=True, amp_dtype="bf16", apply_mask=True,
+            mask_edges=args.edge_filter,
+            apply_confidence_mask=args.confidence>0,
+            confidence_percentile=args.confidence)
     print("Inference seconds",round(time.monotonic()-start,2),flush=True)
     peak = torch.cuda.max_memory_allocated()/2**30
-    def cpu(t):
-        return t.detach().float().cpu().numpy()[0]
-    extr, intr = cpu(E),cpu(K)
-    # Keep large tensors on GPU until each frame is processed.
-    depth, confidence, rgb = pred["depth"][0],pred["depth_conf"][0],pred["images"][0]
     rng = np.random.default_rng(123)
     pp,cc = [],[]
-    per_frame = max(1, math.ceil(args.raw_points*2/len(files)))
-    for i in range(len(files)):
-        d = depth[i].detach().float().cpu().numpy().squeeze()
-        conf = confidence[i].detach().float().cpu().numpy().squeeze()
-        img = rgb[i].detach().float().cpu().numpy()
-        if img.shape[0]==3:
-            img = img.transpose(1,2,0)
-        xyz = unproject(d,intr[i],extr[i])
-        good = np.isfinite(xyz).all(axis=-1) & np.isfinite(conf) & (d>0) & (conf>1e-5)
-        if good.any():
-            good &= conf >= np.percentile(conf[good],args.confidence)
-        # Reject depth discontinuities conservatively (mixed foreground/background).
-        if args.edge_filter:
-            delta = np.zeros_like(d)
-            dy = np.abs(np.diff(d,axis=0))
-            dx = np.abs(np.diff(d,axis=1))
-            delta[:-1] = np.maximum(delta[:-1],dy)
-            delta[1:] = np.maximum(delta[1:],dy)
-            delta[:,:-1] = np.maximum(delta[:,:-1],dx)
-            delta[:,1:] = np.maximum(delta[:,1:],dx)
-            good &= delta <= np.maximum(d,1e-8)*0.08
-        ids = np.flatnonzero(good)
-        if len(ids)>per_frame:
-            ids = rng.choice(ids,per_frame,replace=False)
-        pp.append(xyz.reshape(-1,3)[ids].astype(np.float32))
-        cc.append(np.clip(img.reshape(-1,3)[ids]*255,0,255).astype(np.uint8))
-    del pred, model, images, depth, confidence, rgb
+    per_frame = max(1, math.ceil(args.raw_points*2/len(predictions)))
+    def cpu(t):
+        return t.detach().float().cpu().numpy()[0]
+    for i,pred in enumerate(predictions):
+        color = pred["img_no_norm"][0].detach().cpu()
+        if color.dtype != torch.uint8:
+            color = color.float()
+        xyz,rgb = prediction_points(cpu(pred["pts3d"]),color.numpy(),
+                                    cpu(pred["mask"]),cpu(pred["depth_z"]))
+        if len(xyz)>per_frame:
+            ids = rng.choice(len(xyz),per_frame,replace=False)
+            xyz,rgb = xyz[ids],rgb[ids]
+        pp.append(xyz)
+        cc.append(rgb)
+        if (i+1)%25==0:
+            print("Processed views",i+1,flush=True)
+    del predictions, pred, model, views
     torch.cuda.empty_cache()
     points, colors = np.concatenate(pp),np.concatenate(cc)
     if len(points)<100:
@@ -300,11 +296,11 @@ def reconstruct(args):
     ply_write(out/"FBS_room_raw.ply",raw_p,raw_c)
     ply_write(out/"FBS_room.ply",lite_p,lite_c)
     np.savez(out/"points_for_blender.npz",points=lite_p,colors=lite_c)
-    report = {"frames":len(files),"resolution":args.resolution,
+    report = {"frames":len(files),"resolution":"MapAnything default (518px)","model":HF_REPO,
               "confidence_percentile":args.confidence,"depth_edge_filter":args.edge_filter,
               "raw_points":len(raw_p),"blender_points":len(lite_p),"gpu":gpu.name,
               "peak_allocated_gib":peak,"torch":torch.__version__,
-              "units":"uncalibrated model units; orientation approximate",
+              "units":"model-estimated meters; physical calibration and floor alignment still required",
               "scale_applied":False,
               "upstream_commit":subprocess.check_output(["git","-C",str(Path(args.upstream)),"rev-parse","HEAD"],text=True).strip() if args.upstream else "unknown"}
     (out/"reconstruction.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
@@ -354,7 +350,7 @@ def run(args):
             child([py,script,"infer","--frames",frames,"--out",out,
                    "--resolution",args.resolution,"--confidence",args.confidence,
                    "--raw-points",args.raw_points,"--points",args.points,
-                   "--checkpoint",args.checkpoint,"--upstream",root/"vggt-omega"]+(["--edge-filter"] if args.edge_filter else []))
+                   "--checkpoint",args.checkpoint,"--upstream",root/"map-anything"]+(["--edge-filter"] if args.edge_filter else []))
             if args.blend:
                 try:
                     bpy = environment(root,"blender")
@@ -388,7 +384,7 @@ def main():
     f.add_argument("--limit",type=int,default=100)
     i = sp.add_parser("infer")
     i.add_argument("--frames",required=True); i.add_argument("--out",required=True)
-    i.add_argument("--resolution",type=int,default=512)
+    i.add_argument("--resolution",type=int,default=518)
     i.add_argument("--confidence",type=float,default=20)
     i.add_argument("--raw-points",type=int,default=3000000)
     i.add_argument("--points",type=int,default=750000)
