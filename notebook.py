@@ -18,11 +18,11 @@ def _():
 @app.cell
 def _(mo):
     mo.md("""
-    # FBS Room Reconstruction · v0.1
-    **VGGT-Omega → 컬러 포인트 클라우드 → Blender**
+    # FBS Room Reconstruction · v0.2
+    **MapAnything Apache → 컬러 포인트 클라우드 → Blender**
 
     1. 상단에서 NVIDIA GPU를 켜세요.
-    2. 최초 1회 [VGGT-Omega 가중치 접근 승인](https://huggingface.co/facebook/VGGT-Omega)을 받고 MOLAB Secrets에 **HF_TOKEN** (읽기 권한)을 저장하세요.
+    2. 모델은 공개 가중치를 자동 다운로드합니다. Hugging Face 계정이나 토큰은 필요 없습니다.
     3. Files 사이드바에서 영상을 올린 후 실제 경로를 아래에 입력하거나, 이미 연결된 비공개 Google Drive 경로를 입력하세요.
     4. 설정 후 실행 버튼을 누르세요. 실행 직전에 GitHub main을 새로 받아오고 해당 커밋을 기록합니다.
 
@@ -35,7 +35,7 @@ def _(mo):
 def _(mo, os, shutil, subprocess):
     _gpu = subprocess.run(["nvidia-smi","--query-gpu=name,memory.total,driver_version","--format=csv,noheader"],capture_output=True,text=True) if shutil.which("nvidia-smi") else None
     _text = _gpu.stdout.strip() if _gpu and _gpu.returncode == 0 else "GPU 미확인 — 상단에서 GPU 켜기"
-    mo.md(f"**GPU:** {_text}\n\n**HF_TOKEN:** {'설정됨' if os.getenv('HF_TOKEN') else '미설정 (또는 기존 Hugging Face 캐시 인증 사용)'}")
+    mo.md(f"**GPU:** {_text}\n\n**모델:** MapAnything Apache (인증 불필요)")
     return
 
 @app.cell
@@ -43,7 +43,7 @@ def _(mo):
     local_inputs = mo.ui.text_area(label="로컬 영상/사진 경로 (한 줄에 하나, 폴더도 가능)",placeholder="Files 사이드바에서 실제 경로 확인",full_width=True)
     remote_inputs = mo.ui.text_area(label="Google Drive 입력 파일 경로 (선택, 한 줄에 하나)",placeholder="연결된 Drive 파일시스템에서 표시되는 경로",full_width=True)
     remote_output = mo.ui.text(label="Google Drive 출력 폴더 (선택)",placeholder="연결된 Drive의 비공개 폴더",full_width=True)
-    checkpoint = mo.ui.text(label="로컬 체크포인트 경로 (선택, 보통 비움)",full_width=True)
+    checkpoint = mo.ui.text(label="로컬 모델 폴더 경로 (선택, 보통 비움)",full_width=True)
     frame_count = mo.ui.slider(30,500,step=10,value=100,label="최대 프레임",show_value=True)
     confidence = mo.ui.slider(0,80,step=5,value=20,label="신뢰도 하위 제거 백분위",show_value=True)
     raw_points = mo.ui.dropdown(options={"100만":1000000,"300만":3000000,"500만":5000000},value="300만",label="원본 보관 포인트 상한")
