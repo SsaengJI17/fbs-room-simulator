@@ -1,21 +1,21 @@
-# FBS Room Simulator — 3D reconstruction v0.1
+# FBS Room Simulator — 3D reconstruction v0.2
 
 AI-powered 3D room reconstruction and furniture layout simulator.
 
-현재 범위: 촬영 영상 → VGGT-Omega → RGB 포인트 클라우드 → 경량 Blender 측정 파일. 가구 배치 웹 편집기는 별도 후속 단계입니다.
+현재 범위: 촬영 영상 → MapAnything Apache → RGB 포인트 클라우드 → 경량 Blender 측정 파일. 가구 배치 웹 편집기는 별도 후속 단계입니다.
 
 ## MOLAB에서 실행 (셀 복붙 불필요)
 
 1. [MOLAB](https://molab.marimo.io/)에서 New notebook 메뉴의 GitHub mirror/synced notebook을 선택합니다.
 2. 다음 노트북 URL을 입력합니다: https://github.com/SsaengJI17/fbs-room-simulator/blob/main/notebook.py
 3. GPU를 활성화합니다.
-4. 최초 1회 [VGGT-Omega](https://huggingface.co/facebook/VGGT-Omega) 모델 접근을 신청합니다. 승인 후 Hugging Face 읽기 토큰을 발급하여 MOLAB Secrets에 HF_TOKEN으로 등록합니다. 토큰을 노트북 코드나 GitHub에 저장하지 않습니다.
+4. [MapAnything Apache 공개 가중치](https://huggingface.co/facebook/map-anything-apache)를 자동 다운로드합니다. 별도의 Hugging Face 계정, 승인, 토큰은 필요 없습니다.
 5. Files 사이드바에서 개인 영상 파일을 업로드하고 실제 경로를 복사해 입력합니다. 여러 영상은 한 줄씩 입력합니다. 같은 공간, 같은 렌즈, 동일한 가구 배치로 촬영한 영상만 합칩니다.
 6. 100프레임, Blender 75만 점(기본값)으로 시작합니다. GPU 사용량과 품질을 확인하고 300~500프레임까지 늘릴 수 있습니다.
 7. **최신 GitHub 코드 가져오기 + 3D 복원 실행** 버튼을 누릅니다. 매번 main 브랜치를 별도 경로에 shallow clone(최신 커밋만 복제)하고 커밋 SHA를 기록합니다. 노트북 UI 자체가 바뀌었으면 MOLAB을 다시 열거나 새로고침합니다.
 8. 출력 경로의 파일을 내려받습니다. GPU 세션 종료 전에 반드시 다운로드하거나 Drive 저장을 확인합니다.
 
-첫 실행은 별도 Python 3.11 환경, PyTorch CUDA 12.8, 모델 가중치 및 bpy 설치가 필요합니다. 이후 같은 세션/캐시에서 재사용합니다. uv가 설치되어 있어야 합니다. 모델 접근 승인 및 실제 GPU 실행은 사용자가 해야 합니다.
+첫 실행은 별도 Python 3.11 환경, PyTorch CUDA 12.8, 모델 가중치 및 bpy 설치가 필요합니다. 이후 같은 세션/캐시에서 재사용합니다. uv가 설치되어 있어야 합니다. 모델 접근 승인은 불필요하며 실제 GPU 실행은 사용자가 해야 합니다.
 
 ## Google Drive (선택)
 
@@ -41,7 +41,7 @@ BLEND 생성에 실패해도 PLY 파일은 유지됩니다. 원본 영상의 해
 
 ## Blender 치수 보정
 
-스캔의 초기 축척은 임의 단위이며 Z축 정렬도 근사입니다. **미보정 상태에서는 단위 표시를 실제 치수로 읽으면 안 됩니다.**
+스캔의 초기 축척은 모델이 추정한 미터 단위이며 Z축 정렬도 근사입니다. **미보정 상태에서는 단위 표시를 실제 치수로 읽으면 안 됩니다.**
 
 1. Blender 4.5 LTS 이상에서 FBS_room.blend를 엽니다.
 2. ROOM_SCAN__UNCALIBRATED 객체를 선택합니다.
@@ -57,7 +57,7 @@ RGB 속성은 ScanRGB로 보존됩니다. Solid/Material Preview를 전환해 �
 ## 개발 구조
 
 - notebook.py: MOLAB 화면, 실행 버튼, 최신 코드 조회
-- pipeline.py: 의존성 설치, 입력 파일, 프레임 샘플링, VGGT-Omega, PLY, 로그, 선택적 Drive 저장
+- pipeline.py: 의존성 설치, 입력 파일, 프레임 샘플링, MapAnything Apache, PLY, 로그, 선택적 Drive 저장
 - export_blender.py: 독립 bpy 환경에서 BLEND 출력, 축척 보정 스크립트 내장
 - test_pipeline.py: CPU 단위 테스트
 - .github/workflows/smoke.yml: CPU 테스트 및 구문 검사
@@ -67,7 +67,7 @@ CPU 테스트: python -m unittest -v test_pipeline
 
 ## 구현/검증 상태
 
-실제 GPU 복원, 모델 승인, MOLAB Google Drive 및 Blender 표시 성능은 최초 실사용 검증이 필요합니다. 점 개수 제한은 성능을 위한 목표값이며 정확도 또는 파일 용량을 보장하지 않습니다.
+실제 GPU 복원, MOLAB Google Drive 및 Blender 표시 성능은 최초 실사용 검증이 필요합니다. 점 개수 제한은 성능을 위한 목표값이며 정확도 또는 파일 용량을 보장하지 않습니다.
 
-공식 모델 및 원본 라이선스: https://github.com/facebookresearch/vggt-omega
+공식 모델 및 원본 라이선스: https://github.com/facebookresearch/map-anything
 MOLAB 문서: https://docs.marimo.io/guides/molab/
